@@ -1,0 +1,131 @@
+{% extends "base.html" %}
+
+{% block content %}
+<h3>Submissions for {{ project }}</h3>
+{% if sub_filter %}
+<p class="muted">Showing submission: {{ sub_filter }}</p>
+{% endif %}
+
+<p class="muted">Folder: {{ folder }}</p>
+
+<table>
+  <tr>
+    <th>Submitted At</th>
+    <th>By</th>
+    <th>ZIP</th>
+    <th>Meta</th>
+    <th>Review</th>
+  </tr>
+
+  {% for s in subs %}
+  <tr>
+    <td>{{ s.submittedAt }}</td>
+    <td>{{ s.submittedBy }}</td>
+    <td>
+      <a href="{{ url_for('download_submission', project=project, sub_id=s.id) }}">
+        Download
+      </a>
+    </td>
+    <td>
+      <pre class="meta-pre">{{ s.meta }}</pre>
+    </td>
+    <td>
+      <form method="post" action="{{ url_for('approve_project', project=project) }}">
+        <input type="hidden" name="sub_id" value="{{ s.id }}">
+        <button class="btn">Approve & Publish</button>
+      </form>
+
+      <button class="btn reject-popup-btn"
+              type="button"
+              data-project="{{ project }}"
+              data-sub-id="{{ s.id }}">
+        Reject
+      </button>
+    </td>
+  </tr>
+  {% endfor %}
+</table>
+
+<p><a href="{{ url_for('home') }}">Back</a></p>
+
+<div id="reject-modal" class="reject-modal" style="display:none;">
+  <div class="reject-modal-card">
+    <h3>Reject submission</h3>
+    <div class="muted" id="reject-modal-sub"></div>
+    <textarea id="reject-modal-reason" class="full-width reject-reason-textarea" placeholder="Enter reject reason"></textarea>
+    <div class="reject-modal-actions">
+      <button type="button" class="btn" id="reject-modal-cancel">Cancel</button>
+      <button type="button" class="btn" id="reject-modal-submit">Reject</button>
+    </div>
+  </div>
+</div>
+
+<script>
+  (function () {
+    var modal = document.getElementById("reject-modal");
+    var modalSub = document.getElementById("reject-modal-sub");
+    var modalReason = document.getElementById("reject-modal-reason");
+    var modalCancel = document.getElementById("reject-modal-cancel");
+    var modalSubmit = document.getElementById("reject-modal-submit");
+    var targetProject = "";
+    var targetSubId = "";
+
+    var buttons = document.querySelectorAll(".reject-popup-btn");
+    buttons.forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        targetProject = btn.getAttribute("data-project") || "";
+        targetSubId = btn.getAttribute("data-sub-id") || "";
+        modalSub.textContent = "Submission: " + targetSubId;
+        modalReason.value = "";
+        modal.style.display = "flex";
+        modalReason.focus();
+      });
+    });
+
+    function submitReject() {
+      var reason = (modalReason.value || "").trim();
+      if (!reason) {
+        alert("Reject reason is required.");
+        return;
+      }
+      var form = document.createElement("form");
+      form.method = "post";
+      form.action = "/reject/" + encodeURIComponent(targetProject);
+
+      var reasonInput = document.createElement("input");
+      reasonInput.type = "hidden";
+      reasonInput.name = "reason";
+      reasonInput.value = reason;
+      form.appendChild(reasonInput);
+
+      var subInput = document.createElement("input");
+      subInput.type = "hidden";
+      subInput.name = "sub_id";
+      subInput.value = targetSubId;
+      form.appendChild(subInput);
+
+      var tabInput = document.createElement("input");
+      tabInput.type = "hidden";
+      tabInput.name = "next_tab";
+      tabInput.value = "history";
+      form.appendChild(tabInput);
+
+      document.body.appendChild(form);
+      form.submit();
+    }
+
+    modalCancel.addEventListener("click", function () {
+      modal.style.display = "none";
+    });
+    modalSubmit.addEventListener("click", submitReject);
+    modal.addEventListener("click", function (e) {
+      if (e.target === modal) modal.style.display = "none";
+    });
+    modalReason.addEventListener("keydown", function (e) {
+      if (e.key === "Escape") {
+        modal.style.display = "none";
+      }
+    });
+  })();
+</script>
+{% endblock %}

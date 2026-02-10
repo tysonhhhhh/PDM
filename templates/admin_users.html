@@ -1,0 +1,91 @@
+{% extends "base.html" %}
+
+{% block content %}
+<h3>{{ admin_title }}</h3>
+
+<div class="tab-bar">
+  <a class="tab-link {% if admin_view == 'users' %}tab-link-active{% endif %}" href="{{ url_for('admin_users', view='users') }}">Users</a>
+  <a class="tab-link {% if admin_view == 'projects' %}tab-link-active{% endif %}" href="{{ url_for('admin_users', view='projects') }}">Ongoing projects</a>
+</div>
+
+{% if admin_view == "projects" %}
+<h4>Ongoing projects ({{ ongoing_projects|length }})</h4>
+{% if not ongoing_projects %}
+<p class="muted">[]</p>
+<p class="muted">No ongoing projects.</p>
+{% else %}
+<table>
+  <tr>
+    <th>Project</th>
+    <th>Status</th>
+    <th>Last submit by</th>
+    <th>Last submit at</th>
+  </tr>
+  {% for p in ongoing_projects %}
+  <tr>
+    <td><b>{{ p.project }}</b></td>
+    <td>{{ p.state }}</td>
+    <td>{{ p.by or "-" }}</td>
+    <td>{{ p.at or "-" }}</td>
+  </tr>
+  {% endfor %}
+</table>
+{% endif %}
+{% else %}
+<p class="muted">Stored passwords are hashed and cannot be unhashed. Set a new password if needed.</p>
+
+<h4>Engineers ({{ grouped_users['engineer']|length }})</h4>
+<form method="post" action="{{ url_for('admin_create_user') }}">
+  <input name="username" placeholder="new engineer username" required>
+  <input name="password" type="password" placeholder="initial password" required>
+  <input type="hidden" name="role" value="engineer">
+  <button class="btn" type="submit">Create engineer</button>
+</form>
+<table>
+  <tr>
+    <th>Username</th>
+    <th>Password (hash)</th>
+    <th>Reset password</th>
+  </tr>
+  {% for u in grouped_users['engineer'] %}
+  <tr>
+    <td><b>{{ u.username }}</b></td>
+    <td><code>{{ u.password_hash }}</code></td>
+    <td>
+      <form method="post" action="{{ url_for('admin_update_password', username=u.username) }}">
+        <input name="new_password" type="password" placeholder="new password" required>
+        <button class="btn" type="submit">Update password</button>
+      </form>
+    </td>
+  </tr>
+  {% endfor %}
+</table>
+
+<h4>Approvers ({{ grouped_users['approver']|length }})</h4>
+<form method="post" action="{{ url_for('admin_create_user') }}">
+  <input name="username" placeholder="new approver username" required>
+  <input name="password" type="password" placeholder="initial password" required>
+  <input type="hidden" name="role" value="approver">
+  <button class="btn" type="submit">Create approver</button>
+</form>
+<table>
+  <tr>
+    <th>Username</th>
+    <th>Password (hash)</th>
+    <th>Reset password</th>
+  </tr>
+  {% for u in grouped_users['approver'] %}
+  <tr>
+    <td><b>{{ u.username }}</b></td>
+    <td><code>{{ u.password_hash }}</code></td>
+    <td>
+      <form method="post" action="{{ url_for('admin_update_password', username=u.username) }}">
+        <input name="new_password" type="password" placeholder="new password" required>
+        <button class="btn" type="submit">Update password</button>
+      </form>
+    </td>
+  </tr>
+  {% endfor %}
+</table>
+{% endif %}
+{% endblock %}

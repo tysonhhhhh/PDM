@@ -1,0 +1,182 @@
+{% extends "base.html" %}
+
+{% block content %}
+<h3>Server Files</h3>
+
+<form method="get" action="{{ url_for('fs_browser') }}" class="fs-root-form">
+  <label for="fs-root-select">Root</label>
+  <select id="fs-root-select" name="root" onchange="this.form.submit()">
+    {% for key, path in roots.items() %}
+      <option value="{{ key }}" {% if key == root_key %}selected{% endif %}>{{ key }}</option>
+    {% endfor %}
+  </select>
+  <span class="muted">Base: {{ root_path }}</span>
+</form>
+
+<div class="fs-breadcrumbs">
+  <a href="{{ url_for('fs_browser', root=root_key) }}">Root</a>
+  {% for c in breadcrumbs %}
+    / <a href="{{ url_for('fs_browser', root=root_key, path=c.path) }}">{{ c.name }}</a>
+  {% endfor %}
+</div>
+
+{% if parent_rel %}
+  <div class="fs-up">
+    <a href="{{ url_for('fs_browser', root=root_key, path=parent_rel) }}">Up one level</a>
+  </div>
+{% endif %}
+
+{% if folders or files %}
+<div class="picker-controls">
+  <button class="btn" type="button" id="expand-all">Expand all</button>
+  <button class="btn" type="button" id="collapse-all">Collapse all</button>
+</div>
+
+<div id="tree-root" class="tree-root"></div>
+{% else %}
+<div class="muted">Empty folder.</div>
+{% endif %}
+
+<script>
+  (function () {
+    var folderPaths = {{ folders|tojson }};
+    var filePaths = {{ files|tojson }};
+    var baseRel = "{{ base_rel }}";
+    var treeRoot = document.getElementById("tree-root");
+    var expandAllBtn = document.getElementById("expand-all");
+    var collapseAllBtn = document.getElementById("collapse-all");
+
+    function makeNode(name, path, isFile) {
+      return { name: name, path: path, dirs: {}, files: [], isFile: !!isFile };
+    }
+
+    function buildTree(folders, files) {
+      var rootLabel = baseRel ? baseRel : "Root";
+      var root = makeNode(rootLabel, "", false);
+
+      folders.forEach(function (fullPath) {
+        if (!fullPath) return;
+        var parts = fullPath.split("/").filter(Boolean);
+        var node = root;
+        for (var i = 0; i < parts.length; i++) {
+          var dirName = parts[i];
+          var dirPath = parts.slice(0, i + 1).join("/");
+          if (!node.dirs[dirName]) node.dirs[dirName] = makeNode(dirName, dirPath, false);
+          node = node.dirs[dirName];
+        }
+      });
+
+      files.forEach(function (fullPath) {
+        if (!fullPath) return;
+        var parts = fullPath.split("/").filter(Boolean);
+        var fileName = parts.pop();
+        var node = root;
+        for (var i = 0; i < parts.length; i++) {
+          var dirName = parts[i];
+          var dirPath = parts.slice(0, i + 1).join("/");
+          if (!node.dirs[dirName]) node.dirs[dirName] = makeNode(dirName, dirPath, false);
+          node = node.dirs[dirName];
+        }
+        node.files.push({ name: fileName, path: (parts.length ? parts.join("/") + "/" : "") + fileName });
+      });
+
+      return root;
+    }
+
+    function buildDownloadUrl(relPath) {
+      var prefix = baseRel ? (baseRel + "/") : "";
+      var fullPath = prefix + relPath;
+      return "/fs_download?root={{ root_key }}&path=" + encodeURIComponent(fullPath);
+    }
+
+    function renderFolderRow(node, container, depth) {
+      var row = document.createElement("div");
+      row.className = "tree-row";
+      row.style.paddingLeft = (depth * 18) + "px";
+
+      var dirNames = Object.keys(node.dirs);
+      var hasChildren = dirNames.length > 0 || (node.files && node.files.length > 0);
+
+      var toggle = document.createElement("button");
+      toggle.type = "button";
+      toggle.className = hasChildren ? "tree-toggle" : "tree-toggle placeholder";
+      toggle.textContent = hasChildren ? "-" : ".";
+
+      var label = document.createElement("span");
+      label.className = "tree-name tree-folder";
+      label.textContent = "[DIR] " + node.name;
+
+      row.appendChild(toggle);
+      row.appendChild(label);
+      container.appendChild(row);
+
+      var children = document.createElement("div");
+      children.className = "tree-children";
+      container.appendChild(children);
+
+      if (hasChildren) {
+        toggle.addEventListener("click", function () {
+          var open = children.style.display !== "none";
+          children.style.display = open ? "none" : "";
+          toggle.textContent = open ? "+" : "-";
+        });
+      } else {
+        children.style.display = "none";
+      }
+
+      dirNames.sort(function (a, b) { return a.localeCompare(b); });
+      dirNames.forEach(function (dirName) {
+        renderFolderRow(node.dirs[dirName], children, depth + 1);
+      });
+
+      if (node.files && node.files.length) {
+        node.files.sort(function (a, b) { return a.name.localeCompare(b.name); });
+        node.files.forEach(function (file) {
+          var fileRow = document.createElement("div");
+          fileRow.className = "tree-row tree-file";
+          fileRow.style.paddingLeft = ((depth + 1) * 18) + "px";
+
+          var dot = document.createElement("span");
+          dot.className = "tree-toggle placeholder";
+          dot.textContent = ".";
+
+          var fileLabel = document.createElement("span");
+          fileLabel.className = "tree-name";
+          fileLabel.textContent = file.name;
+
+          var download = document.createElement("a");
+          download.className = "btn-link tree-download";
+          download.textContent = "Download";
+          download.href = buildDownloadUrl(file.path);
+
+          fileRow.appendChild(dot);
+          fileRow.appendChild(fileLabel);
+          fileRow.appendChild(download);
+          children.appendChild(fileRow);
+        });
+      }
+    }
+
+    var tree = buildTree(folderPaths, filePaths);
+    renderFolderRow(tree, treeRoot, 0);
+
+    if (expandAllBtn) {
+      expandAllBtn.addEventListener("click", function () {
+        var toggles = document.querySelectorAll(".tree-toggle:not(.placeholder)");
+        toggles.forEach(function (t) { t.textContent = "-"; });
+        var children = document.querySelectorAll(".tree-children");
+        children.forEach(function (c) { c.style.display = ""; });
+      });
+    }
+
+    if (collapseAllBtn) {
+      collapseAllBtn.addEventListener("click", function () {
+        var toggles = document.querySelectorAll(".tree-toggle:not(.placeholder)");
+        toggles.forEach(function (t) { t.textContent = "+"; });
+        var children = document.querySelectorAll(".tree-children");
+        children.forEach(function (c) { c.style.display = "none"; });
+      });
+    }
+  })();
+</script>
+{% endblock %}

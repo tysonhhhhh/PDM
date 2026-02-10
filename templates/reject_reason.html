@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+
+{% block content %}
+<h3>Reject Submission</h3>
+
+<p class="muted">Project: <b>{{ project }}</b></p>
+<p class="muted">Submission: <b>{{ sub_id }}</b></p>
+
+{% if done %}
+  <div class="flash">Rejected successfully. This window will close.</div>
+  <script>
+    (function () {
+      if (window.opener && !window.opener.closed) {
+        window.opener.location.reload();
+      }
+      setTimeout(function () { window.close(); }, 400);
+    })();
+  </script>
+{% else %}
+  {% if error %}
+    <div class="err">{{ error }}</div>
+  {% endif %}
+  <form method="post">
+    <div>Reason</div>
+    <textarea name="reason" rows="10" class="full-width reject-reason-textarea" required></textarea>
+    <div class="login-submit-wrap">
+      <button class="btn" type="submit">Reject</button>
+    </div>
+  </form>
+{% endif %}
+{% endblock %}

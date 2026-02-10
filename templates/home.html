@@ -1,0 +1,404 @@
+{% extends "base.html" %}
+
+{% block content %}
+<h3>Projects</h3>
+
+<div class="tab-bar">
+  <a href="{{ url_for('home', tab='current') }}" class="tab-link {% if active_tab == 'current' %}tab-link-active{% endif %}">
+    Current ({{ current_count }})
+  </a>
+  <a href="{{ url_for('home', tab='history') }}" class="tab-link {% if active_tab == 'history' %}tab-link-active{% endif %}">
+    History ({{ history_count }})
+  </a>
+</div>
+
+{% if role == "engineer" and active_tab != "history" %}
+<form method="post" action="{{ url_for('create_project') }}" class="create-project-form">
+  <input name="project_name"
+         class="project-name-input"
+         placeholder="New project name"
+         required
+         pattern=".*\S.*"
+         title="Project name cannot be empty">
+  <button class="btn">Create Project</button>
+</form>
+{% endif %}
+
+<table>
+  <tr>
+    <th>Project</th>
+    {% if active_tab == "history" %}
+    <th>Status</th>
+    {% if role == "approver" %}
+    <th>Reason</th>
+    <th>Submission</th>
+    {% else %}
+    <th>ZIP/File name</th>
+    {% endif %}
+    {% else %}
+    {% if role != "approver" %}
+    <th>Status</th>
+    <th>Select type</th>
+    <th>Selected + Download</th>
+    <th>Choose ZIP or file</th>
+    <th>Notes</th>
+    <th>Submit</th>
+    {% endif %}
+    {% if role == "approver" %}
+    <th>Submission list</th>
+    <th>Submission note</th>
+    {% endif %}
+    <th>Approver actions</th>
+    {% endif %}
+  </tr>
+
+  {% for p in projects %}
+  <tr>
+    <td><b>{{ p }}</b></td>
+
+    {% if active_tab == "history" %}
+    <td><b>{{ status[p]["state"] }}</b></td>
+    {% if role == "approver" %}
+    <td>{{ status[p].get("reason", "-") }}</td>
+    <td>
+      {% if submission_summaries.get(p) %}
+        {% set project_state = status[p].get("state", "") %}
+        {% set project_reason = status[p].get("reason", "") %}
+        {% for s in submission_summaries.get(p, []) %}
+          <div class="muted">
+            {{ s.submittedBy }} | {{ s.submittedAt }} | {{ s.id }}
+            {% if s.reviewStatus == "Approved" or (not s.reviewStatus and project_state == "Approved") %}
+              <span class="mark-approved">APPROVED</span>
+            {% elif s.reviewStatus == "Rejected" or (not s.reviewStatus and project_state == "Rejected") %}
+              <span class="mark-rejected">REJECTED</span>
+              {% set reason = s.reviewReason if s.reviewReason else project_reason %}
+              {% if reason %}
+                <span class="mark-rejected-reason">- {{ reason }}</span>
+              {% endif %}
+            {% endif %}
+          </div>
+        {% endfor %}
+      {% else %}
+        <span class="muted"></span>
+      {% endif %}
+    </td>
+    {% else %}
+    <td>{{ (history_zip_names if history_zip_names is defined else {}).get(p, "-") }}</td>
+    {% endif %}
+    {% else %}
+
+    {% if role != "approver" %}
+    <td>
+      <div><b>{{ status[p]["state"] }}</b></div>
+
+      {% if status[p].submittedBy %}
+        <div class="muted">
+          Submitted by {{ status[p].submittedBy }} at {{ status[p].submittedAt }}
+        </div>
+        {% if status[p].get('submittedNote','') %}
+          <div class="muted">
+            Brief: {{ status[p].get('submittedNote','') }}
+          </div>
+        {% endif %}
+      {% endif %}
+
+      {% if status[p].rejectedBy %}
+        <div class="err">
+          Rejected by {{ status[p].rejectedBy }}: {{ status[p].reason }}
+        </div>
+      {% endif %}
+
+      {% if status[p].approvedBy %}
+        <div class="ok">
+          Approved by {{ status[p].approvedBy }} ({{ status[p].releaseTag }})
+        </div>
+      {% endif %}
+    </td>
+
+    <td>
+      <select class="download-mode" data-row="{{ loop.index }}">
+        <option value="folder">Folder</option>
+        <option value="file">File</option>
+      </select>
+
+      <div class="download-picker-wrap">
+        <button type="button"
+                class="btn browse-folder"
+                data-row="{{ loop.index }}"
+                data-picker-url="{{ url_for('folder_picker', project=p) }}">
+          Browse folder
+        </button>
+
+        <button type="button"
+                class="btn browse-file hidden"
+                data-row="{{ loop.index }}"
+                data-picker-url="{{ url_for('file_picker', project=p) }}">
+          Browse file
+        </button>
+      </div>
+    </td>
+
+    <td>
+      <form method="get" action="{{ url_for('download_project', project=p) }}" class="download-form" data-row="{{ loop.index }}">
+        <button class="btn" type="submit">Download</button>
+        <div class="download-selected-wrap">
+          <input type="hidden"
+                 name="path"
+                 class="download-folder-path"
+                 data-row="{{ loop.index }}"
+                 data-project="{{ p }}"
+                 value="">
+          <div class="muted download-folder-name" data-row="{{ loop.index }}" data-project="{{ p }}">
+            Project root
+          </div>
+
+          <input type="hidden"
+                 class="download-file-path"
+                 data-row="{{ loop.index }}"
+                 data-project="{{ p }}"
+                 disabled>
+          <div class="muted download-file-name hidden" data-row="{{ loop.index }}" data-project="{{ p }}">
+            No files selected
+          </div>
+        </div>
+      </form>
+    </td>
+
+    <td>
+      <button class="btn choose-zip" type="button" data-target="zipfile-{{ loop.index }}">Choose ZIP or file</button>
+    </td>
+
+    <td>
+      <div class="note-save-form">
+        <div class="note-editor"
+             contenteditable="true"
+             data-row="{{ loop.index }}"
+             data-placeholder="Brief of changes (required on submit)">{{ status[p].get('note','') }}</div>
+      </div>
+    </td>
+
+    <td>
+      <form method="post" action="{{ url_for('submit_project', project=p) }}" enctype="multipart/form-data" class="submit-form" data-row="{{ loop.index }}">
+        <input id="zipfile-{{ loop.index }}" type="file" name="upload_files" multiple required class="file-input-hidden">
+        <input type="hidden" name="submit_note" class="submit-note-input">
+        <button class="btn" type="submit">Submit</button>
+        <div class="muted zipfile-name download-selected-wrap" id="zipfile-name-{{ loop.index }}">No file chosen</div>
+      </form>
+    </td>
+    {% endif %}
+
+    {% if role == "approver" %}
+    <td>
+      {% if submission_summaries.get(p) %}
+        {% for s in submission_summaries.get(p, []) %}
+          <div class="muted">
+            {{ s.submittedBy }} | {{ s.submittedAt }} | {{ s.id }}
+            <a href="{{ url_for('list_submissions', project=p, sub_id=s.id) }}">View submission</a>
+          </div>
+        {% endfor %}
+      {% else %}
+        <span class="muted">No submissions</span>
+      {% endif %}
+    </td>
+    <td>
+      {% set note = status[p].get("submittedNote", "") %}
+      {% if note %}
+        <div class="muted">{{ note }}</div>
+      {% else %}
+        <span class="muted">-</span>
+      {% endif %}
+    </td>
+    {% endif %}
+
+    <td>
+      {% if role == "approver" %}
+        {% if status[p]["state"] == "Submitted" %}
+          <div><b>Submission list</b></div>
+          <div class="muted">Open a submission to approve or reject.</div>
+        {% else %}
+          <span class="muted">No pending approver review</span>
+        {% endif %}
+      {% else %}
+        {% if status[p]["state"] == "Submitted" %}
+          <div><b>Approver review</b></div>
+          <div class="muted">Status: {{ status[p]["state"] }}</div>
+          <div class="muted">Pending approver action</div>
+        {% else %}
+          <span class="muted">Approver only</span>
+        {% endif %}
+      {% endif %}
+    </td>
+    {% endif %}
+  </tr>
+  {% endfor %}
+</table>
+
+{% if not projects %}
+<p class="muted">No projects in this tab.</p>
+{% endif %}
+
+<script>
+  (function () {
+    var currentUpdateToken = "{{ update_token }}";
+    var activeTab = "{{ active_tab }}";
+
+    var buttons = document.querySelectorAll(".choose-zip");
+    buttons.forEach(function (btn) {
+      var targetId = btn.getAttribute("data-target");
+      var input = document.getElementById(targetId);
+      var nameLabel = document.getElementById("zipfile-name-" + targetId.split("-")[1]);
+      if (!input) return;
+      btn.addEventListener("click", function () {
+        input.click();
+      });
+      input.addEventListener("change", function () {
+        if (!nameLabel) return;
+        if (!input.files || !input.files.length) {
+          nameLabel.textContent = "No file chosen";
+          return;
+        }
+        var names = [];
+        for (var i = 0; i < input.files.length; i++) names.push(input.files[i].name);
+        nameLabel.textContent = names.join("\n");
+      });
+    });
+
+    var modeSelectors = document.querySelectorAll(".download-mode");
+    modeSelectors.forEach(function (mode) {
+      var row = mode.getAttribute("data-row");
+      var folderPath = document.querySelector('.download-folder-path[data-row="' + row + '"]');
+      var browseFolderBtn = document.querySelector('.browse-folder[data-row="' + row + '"]');
+      var folderName = document.querySelector('.download-folder-name[data-row="' + row + '"]');
+      var filePath = document.querySelector('.download-file-path[data-row="' + row + '"]');
+      var browseBtn = document.querySelector('.browse-file[data-row="' + row + '"]');
+      var fileName = document.querySelector('.download-file-name[data-row="' + row + '"]');
+      if (!folderPath || !browseFolderBtn || !folderName || !filePath || !browseBtn || !fileName) return;
+
+      function syncMode() {
+        var isFolder = mode.value === "folder";
+        browseFolderBtn.style.display = isFolder ? "" : "none";
+        folderName.style.display = isFolder ? "" : "none";
+        browseBtn.style.display = isFolder ? "none" : "";
+        fileName.style.display = isFolder ? "none" : "";
+        folderPath.disabled = !isFolder;
+        filePath.disabled = isFolder;
+      }
+
+      mode.addEventListener("change", syncMode);
+      syncMode();
+    });
+
+    var browseButtons = document.querySelectorAll(".browse-file");
+    browseButtons.forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        var pickerUrl = btn.getAttribute("data-picker-url");
+        window.open(pickerUrl, "_blank", "width=900,height=650");
+      });
+    });
+
+    var browseFolderButtons = document.querySelectorAll(".browse-folder");
+    browseFolderButtons.forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        var pickerUrl = btn.getAttribute("data-picker-url");
+        window.open(pickerUrl, "_blank", "width=900,height=650");
+      });
+    });
+
+    window.addEventListener("message", function (event) {
+      if (event.origin !== window.location.origin) return;
+      var data = event.data || {};
+      var project = data.project;
+      if (data.type === "pdm-file-select") {
+        var filePaths = Array.isArray(data.paths) ? data.paths : [];
+        var fileInput = document.querySelector('.download-file-path[data-project="' + project + '"]');
+        var fileLabel = document.querySelector('.download-file-name[data-project="' + project + '"]');
+        if (!fileInput || !fileLabel) return;
+        fileInput.value = JSON.stringify(filePaths);
+        if (filePaths.length === 0) {
+          fileLabel.textContent = "No files selected";
+        } else {
+          fileLabel.textContent = filePaths.join("\n");
+        }
+      } else if (data.type === "pdm-folder-select") {
+        var folderPath = data.path || "";
+        var folderInput = document.querySelector('.download-folder-path[data-project="' + project + '"]');
+        var folderLabel = document.querySelector('.download-folder-name[data-project="' + project + '"]');
+        if (!folderInput || !folderLabel) return;
+        folderInput.value = folderPath;
+        folderLabel.textContent = folderPath || "Project root";
+      }
+    });
+
+    var downloadForms = document.querySelectorAll(".download-form");
+    downloadForms.forEach(function (form) {
+      form.addEventListener("submit", function (e) {
+        var row = form.getAttribute("data-row");
+        var mode = document.querySelector('.download-mode[data-row="' + row + '"]');
+        var filePath = form.querySelector(".download-file-path");
+        var projectAction = form.getAttribute("action") || "";
+        if (!mode || !filePath) return;
+        if (mode.value === "file") {
+          var paths = [];
+          if (filePath.value) {
+            try {
+              paths = JSON.parse(filePath.value);
+            } catch (err) {
+              paths = [];
+            }
+          }
+          if (!Array.isArray(paths) || paths.length === 0) {
+            e.preventDefault();
+            alert("Please choose file(s) first.");
+            return;
+          }
+
+          e.preventDefault();
+          var params = new URLSearchParams();
+          paths.forEach(function (p) { params.append("path", p); });
+          var url = projectAction + "?" + params.toString();
+          window.location.href = url;
+        }
+      });
+    });
+
+    var submitForms = document.querySelectorAll(".submit-form");
+    submitForms.forEach(function (form) {
+      form.addEventListener("submit", function (e) {
+        var row = form.getAttribute("data-row");
+        var noteEditor = document.querySelector('.note-editor[data-row="' + row + '"]');
+        var hiddenNote = form.querySelector(".submit-note-input");
+        var note = noteEditor ? noteEditor.innerText.trim() : "";
+        if (hiddenNote) hiddenNote.value = note;
+        if (!note) {
+          e.preventDefault();
+          alert("Please enter a brief note in the Notes column before submitting.");
+        }
+      });
+    });
+
+    function pollForUpdates() {
+      var url = "/home_update_token?tab=" + encodeURIComponent(activeTab);
+      fetch(url, { cache: "no-store" })
+        .then(function (r) {
+          if (!r.ok) return null;
+          return r.json();
+        })
+        .then(function (data) {
+          if (!data || !data.token) return;
+          if (data.token !== currentUpdateToken) {
+            window.location.reload();
+          }
+        })
+        .catch(function () {});
+    }
+
+    setInterval(pollForUpdates, 5000);
+
+  })();
+</script>
+
+<h3>Web log</h3>
+<pre class="web-log">
+{{ log_text }}
+</pre>
+{% endblock %}

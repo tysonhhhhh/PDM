@@ -1,0 +1,26 @@
+{
+  "tyson": {
+    "role": "engineer",
+    "password_hash": "scrypt:32768:8:1$QmGg1xVnmMHkFjkO$e90f2e233fbec2d53d7ea6972a1d91b8dde54a946fd1f3d2813d27cb1119788675014e0e8f1431d9d8b1b57da6c31b1867318ad3e0eab461179317d8998244c4"
+  },
+  "james": {
+    "role": "engineer",
+    "password_hash": "scrypt:32768:8:1$QmGg1xVnmMHkFjkO$e90f2e233fbec2d53d7ea6972a1d91b8dde54a946fd1f3d2813d27cb1119788675014e0e8f1431d9d8b1b57da6c31b1867318ad3e0eab461179317d8998244c4"
+  },
+  "justyn": {
+    "role": "engineer",
+    "password_hash": "scrypt:32768:8:1$QmGg1xVnmMHkFjkO$e90f2e233fbec2d53d7ea6972a1d91b8dde54a946fd1f3d2813d27cb1119788675014e0e8f1431d9d8b1b57da6c31b1867318ad3e0eab461179317d8998244c4"
+  },
+  "le": {
+    "role": "engineer",
+    "password_hash": "scrypt:32768:8:1$QmGg1xVnmMHkFjkO$e90f2e233fbec2d53d7ea6972a1d91b8dde54a946fd1f3d2813d27cb1119788675014e0e8f1431d9d8b1b57da6c31b1867318ad3e0eab461179317d8998244c4"
+  },
+  "alex": {
+    "role": "approver",
+    "password_hash": "scrypt:32768:8:1$QmGg1xVnmMHkFjkO$e90f2e233fbec2d53d7ea6972a1d91b8dde54a946fd1f3d2813d27cb1119788675014e0e8f1431d9d8b1b57da6c31b1867318ad3e0eab461179317d8998244c4"
+  },
+  "admin": {
+    "role": "admin",
+    "password_hash": "scrypt:32768:8:1$QmGg1xVnmMHkFjkO$e90f2e233fbec2d53d7ea6972a1d91b8dde54a946fd1f3d2813d27cb1119788675014e0e8f1431d9d8b1b57da6c31b1867318ad3e0eab461179317d8998244c4"
+  }
+}
