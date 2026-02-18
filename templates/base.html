@@ -11,7 +11,19 @@
 
 <div class="muted">
   {% if user %}
-    Logged in as <b>{{ user }}</b> (role: <b>{{ role }}</b>) |
+    Logged in as <b>{{ user }}</b>
+    {% if role in ("engineer", "approver") %}
+      | role:
+      <form method="post" action="/role" style="display:inline;">
+        <select name="role" onchange="this.form.submit()">
+          <option value="engineer" {% if role == "engineer" %}selected{% endif %}>engineer</option>
+          <option value="approver" {% if role == "approver" %}selected{% endif %}>approver</option>
+        </select>
+      </form>
+    {% else %}
+      (role: <b>{{ role }}</b>)
+    {% endif %}
+    |
     {% if role == "admin" %}
       <a href="{{ url_for('admin_users') }}">Admin users</a> |
     {% endif %}

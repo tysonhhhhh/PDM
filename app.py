@@ -17,19 +17,24 @@ from storage import PDMStorage
 
 
 APP_NAME = "PDM Lite (Flask)"
-BASE = Path(os.getenv("PDM_BASE", r"D:\RM2000"))
+def env_path(var_name: str, default: str) -> Path:
+    return Path(os.getenv(var_name, default))
+
+BASE = env_path("PDM_BASE", "/var/www/pdm/PDM/PDM")
+WEB_BASE = env_path("PDM_WEB_BASE", "/var/www/pdm/PDM/PDM_Web")
+BROWSE_ROOT = env_path("PDM_BROWSE_ROOT", "/home/weldmatic/RM2000")
+LOGS_DIR = env_path("PDM_LOG_DIR", str(WEB_BASE / "_Logs"))
+
 PROJECTS_DIR = BASE / "Projects"
 RELEASED_DIR = BASE / "Released"
 SUBMISSIONS_DIR = BASE / "Submissions"
-LOGS_DIR = BASE / "_Logs"
 
-WEB_BASE = Path(os.getenv("PDM_WEB_BASE", r"D:\PDM_Web"))
-USERS_FILE = WEB_BASE / "users.json"
 DB_FILE = WEB_BASE / "pdm.db"
 WEB_LOG = LOGS_DIR / "pdm_web.log"
 
 MAX_UPLOAD_MB = 500  # adjust if needed for SolidWorks zips
 ALLOWED_UPLOAD_EXT = {".zip"}
+PROJECT_REF_SEP = "::"
 
 app = Flask(__name__)
 app.secret_key = os.getenv("PDM_SECRET_KEY", "CHANGE_THIS_TO_A_LONG_RANDOM_SECRET")  # IMPORTANT
@@ -44,7 +49,6 @@ IO_LOCK = threading.Lock()
 STORE = PDMStorage(
     web_base=WEB_BASE,
     db_file=DB_FILE,
-    users_file=USERS_FILE,
     projects_dir=PROJECTS_DIR,
     submissions_dir=SUBMISSIONS_DIR,
 )
@@ -138,10 +142,82 @@ def safe_project_name(name: str) -> str:
     return name
 
 def list_projects():
-    return STORE.list_projects()
+    role = current_role()
+    user = current_user()
+    projects: list[str] = []
 
-def list_project_folders(project: str):
-    root = project_path(project)
+    # Engineers only see their own project folder.
+    if role == "engineer" and user:
+        root = PROJECTS_DIR / user
+        if not root.exists() or not root.is_dir():
+            return []
+        return [
+            p.name
+            for p in sorted(
+                [x for x in root.iterdir() if x.is_dir()],
+                key=lambda x: x.name.lower(),
+            )
+        ]
+
+    # Approvers/admins can see all engineer project folders and legacy flat folders.
+    if not PROJECTS_DIR.exists() or not PROJECTS_DIR.is_dir():
+        return []
+
+    for entry in sorted([x for x in PROJECTS_DIR.iterdir() if x.is_dir()], key=lambda x: x.name.lower()):
+        # Legacy: direct project folder under PROJECTS_DIR
+        status_file = entry / "_STATUS.json"
+        if status_file.exists():
+            projects.append(entry.name)
+            continue
+
+        # New layout: engineer folder containing project folders.
+        for child in sorted([x for x in entry.iterdir() if x.is_dir()], key=lambda x: x.name.lower()):
+            projects.append(f"{entry.name}{PROJECT_REF_SEP}{child.name}")
+
+    # Keep project identifiers unique for routing/status.
+    return sorted(set(projects), key=lambda n: n.lower())
+
+def split_project_ref(project: str) -> tuple[str, str]:
+    if PROJECT_REF_SEP in project:
+        owner, name = project.split(PROJECT_REF_SEP, 1)
+        return owner.strip(), name.strip()
+    return "", project.strip()
+
+def project_ref(owner: str, name: str) -> str:
+    owner = (owner or "").strip()
+    name = (name or "").strip()
+    if owner:
+        return f"{owner}{PROJECT_REF_SEP}{name}"
+    return name
+
+def normalize_project_ref(project: str) -> str:
+    owner, name = split_project_ref(project)
+    name = safe_project_name(name)
+    if owner:
+        owner = safe_project_name(owner).lower()
+        return project_ref(owner, name)
+
+    role = current_role()
+    user = (current_user() or "").strip().lower()
+    if role == "engineer" and user:
+        return project_ref(user, name)
+    return name
+
+def project_display_name(project: str, status_rec: Dict[str, Any], role: str) -> str:
+    owner, name = split_project_ref(project)
+    if role == "approver" and status_rec.get("state") == "Submitted":
+        submitted_by = (status_rec.get("submittedBy") or owner or "").strip()
+        if submitted_by:
+            return f"{name}-{submitted_by}"
+    return name
+
+def project_owner_name(project: str, status_rec: Dict[str, Any]) -> str:
+    owner, _ = split_project_ref(project)
+    if owner:
+        return owner
+    return (status_rec.get("submittedBy") or "").strip()
+
+def list_folders_under(root: Path):
     if not root.exists() or not root.is_dir():
         return [""]
 
@@ -151,8 +227,7 @@ def list_project_folders(project: str):
         folders.append(rel)
     return folders
 
-def list_project_files(project: str):
-    root = project_path(project)
+def list_files_under(root: Path):
     if not root.exists() or not root.is_dir():
         return []
 
@@ -162,10 +237,10 @@ def list_project_files(project: str):
     return files
 
 def list_submission_summaries(project: str):
-    return STORE.list_submission_summaries(project)
+    return STORE.list_submission_summaries(normalize_project_ref(project))
 
 def submission_zip_name(project: str, sub_id: str) -> str:
-    return STORE.submission_zip_name(project, sub_id)
+    return STORE.submission_zip_name(normalize_project_ref(project), sub_id)
 
 def build_home_update_token(role: str, tab: str) -> str:
     all_projects = list_projects()
@@ -198,28 +273,53 @@ def build_home_update_token(role: str, tab: str) -> str:
 
 
 def submission_root(project: str) -> Path:
-    return SUBMISSIONS_DIR / project
+    return SUBMISSIONS_DIR / normalize_project_ref(project)
+
+def project_path_any(project: str) -> Path:
+    owner, name = split_project_ref(project)
+    if owner:
+        return PROJECTS_DIR / owner / name
+
+    # Legacy location support.
+    legacy = PROJECTS_DIR / project
+    if legacy.exists():
+        return legacy
+
+    if PROJECTS_DIR.exists() and PROJECTS_DIR.is_dir():
+        for owner_dir in [x for x in PROJECTS_DIR.iterdir() if x.is_dir()]:
+            candidate = owner_dir / project
+            if candidate.exists():
+                return candidate
+    return legacy
 
 def project_path(project: str) -> Path:
-    return PROJECTS_DIR / project
+    owner, name = split_project_ref(project)
+    role = current_role()
+    user = (current_user() or "").strip().lower()
+
+    if role == "engineer" and user:
+        if owner and owner != user:
+            return PROJECTS_DIR / "__forbidden__" / name
+        return PROJECTS_DIR / user / name
+    return project_path_any(project)
 
 def save_submission_meta(project: str, sub_id: str, meta: Dict[str, Any]) -> None:
-    STORE.save_submission_meta(project, sub_id, meta)
+    STORE.save_submission_meta(normalize_project_ref(project), sub_id, meta)
 
 def get_submission_meta(project: str, sub_id: str) -> Dict[str, Any]:
-    return STORE.get_submission_meta(project, sub_id)
+    return STORE.get_submission_meta(normalize_project_ref(project), sub_id)
 
 def list_submission_meta(project: str) -> list[dict]:
-    return STORE.list_submission_meta(project)
+    return STORE.list_submission_meta(normalize_project_ref(project))
 
 def read_status(project: str) -> Dict[str, Any]:
-    return STORE.read_status(project)
+    return STORE.read_status(normalize_project_ref(project))
 
 def write_status(project: str, data: Dict[str, Any]) -> None:
-    STORE.write_status(project, data)
+    STORE.write_status(normalize_project_ref(project), data)
 
 def write_status_preserve_note(project: str, data: Dict[str, Any]) -> None:
-    STORE.write_status_preserve_note(project, data)
+    STORE.write_status_preserve_note(normalize_project_ref(project), data)
 
 def zip_folder_to_memory(folder: Path) -> io.BytesIO:
     buf = io.BytesIO()
@@ -266,6 +366,24 @@ def tail_log(path: Path, max_chars=5000) -> str:
     txt = path.read_text(encoding="utf-8", errors="ignore")
     return txt[-max_chars:]
 
+def read_web_log(max_chars: int = 5000) -> str:
+    candidates = [
+        WEB_LOG,
+        BASE / "_Logs" / "pdm_web.log",
+        Path(r"D:\RM2000") / "_Logs" / "pdm_web.log",
+        Path(r"D:\PDM_Web") / "_Logs" / "pdm_web.log",
+    ]
+    seen = set()
+    for path in candidates:
+        key = str(path)
+        if key in seen:
+            continue
+        seen.add(key)
+        txt = tail_log(path, max_chars=max_chars)
+        if txt:
+            return txt
+    return ""
+
 def estimate_upload_size(file_storage) -> int:
     try:
         file_storage.stream.seek(0, os.SEEK_END)
@@ -307,8 +425,8 @@ def collect_submission_addresses(zip_path: Path) -> Dict[str, Any]:
         "folders": sorted(folders),
     }
 
-def resolve_download_target(project: str, rel_path: str) -> Path:
-    root = project_path(project).resolve()
+def resolve_download_target(rel_path: str) -> Path:
+    root = BROWSE_ROOT.resolve()
     if rel_path == "":
         return root
 
@@ -330,7 +448,10 @@ def allowed_fs_roots(role: str) -> Dict[str, Path]:
         keys = ("Projects", "Released", "Submissions")
     else:
         keys = ("Projects", "Released")
-    return {k: FS_ROOTS[k] for k in keys}
+    roots = {k: FS_ROOTS[k] for k in keys}
+    if role == "engineer" and current_user():
+        roots["Projects"] = PROJECTS_DIR / current_user()
+    return roots
 
 def resolve_fs_path(root: Path, rel_path: str) -> Path:
     if not rel_path:
@@ -425,6 +546,22 @@ def logout():
     log(f"LOGOUT user={u}")
     return redirect(url_for("login"))
 
+@app.post("/role")
+def switch_role():
+    resp = require_login()
+    if resp:
+        return resp
+    if current_role() == "admin":
+        flash("Admin role cannot be switched here.")
+        return redirect(url_for("admin_users"))
+    new_role = (request.form.get("role") or "").strip().lower()
+    if new_role not in ("engineer", "approver"):
+        flash("Invalid role selection.")
+        return redirect(url_for("home"))
+    session["role"] = new_role
+    log(f"SWITCH_ROLE user={current_user()} role={new_role}")
+    return redirect(url_for("home"))
+
 @app.get("/admin/users")
 def admin_users():
     resp = require_admin()
@@ -465,9 +602,12 @@ def render_admin_page(view: str):
         state = st.get("state", "InWork")
         if state == "Approved":
             continue
+        owner, project_name = split_project_ref(p)
+        owner_name = owner or st.get("submittedBy", "")
         ongoing_projects.append(
             {
-                "project": p,
+                "project": project_name,
+                "owner": owner_name,
                 "state": state,
                 "by": st.get("submittedBy", ""),
                 "at": st.get("submittedAt", ""),
@@ -576,13 +716,15 @@ def home():
 
     submission_summaries = {p: list_submission_summaries(p) for p in projects}
     history_zip_names = {}
+    project_labels = {p: project_display_name(p, status.get(p, {}), role or "") for p in projects}
+    project_owners = {p: project_owner_name(p, status.get(p, {})) for p in projects}
     if tab == "history" and role != "approver":
         for p in projects:
             st = status.get(p, {})
             sub_id = st.get("latestSubmissionId") or st.get("approvedFromSubmissionId") or ""
             history_zip_names[p] = submission_zip_name(p, sub_id)
 
-    log_text = tail_log(WEB_LOG)
+    log_text = read_web_log()
     update_token = build_home_update_token(role, tab)
     return render_template(
             "home.html",
@@ -591,12 +733,15 @@ def home():
             role=role,
             projects=projects,
             status=status,
+            project_labels=project_labels,
+            project_owners=project_owners,
             submission_summaries=submission_summaries,
             history_zip_names=history_zip_names,
             active_tab=tab,
             update_token=update_token,
             current_count=len(projects_current),
             history_count=len(projects_history),
+            engineer_folder=str(PROJECTS_DIR / (current_user() or "")),
             log_text=log_text
     )
 
@@ -624,7 +769,10 @@ def create_project():
         flash("Invalid project name")
         return redirect(url_for("home"))
 
-    dst = project_path(project)
+    owner = current_user() or ""
+    owner_root = PROJECTS_DIR / owner
+    owner_root.mkdir(parents=True, exist_ok=True)
+    dst = owner_root / project
     if dst.exists():
         flash(f"Project {project} already exists.")
         return redirect(url_for("home"))
@@ -659,7 +807,7 @@ def download_project(project):
                 continue
             seen.add(rel_path)
             try:
-                target = resolve_download_target(project, rel_path)
+                target = resolve_download_target(rel_path)
             except ValueError:
                 abort(400)
             except FileNotFoundError:
@@ -680,15 +828,21 @@ def download_project(project):
 
     rel_path = (request.args.get("path") or request.args.get("folder") or "").strip()
     try:
-        target = resolve_download_target(project, rel_path)
+        target = resolve_download_target(rel_path)
     except ValueError:
         abort(400)
     except FileNotFoundError:
         abort(404)
 
     if target.is_file():
-        log(f"DOWNLOAD_FILE project={project} path={rel_path} by={current_user()} size(bytes)={target.stat().st_size}")
-        return send_file(target, as_attachment=True, download_name=target.name)
+        buf = io.BytesIO()
+        arcname = rel_path or target.name
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+            z.write(target, arcname=arcname)
+        buf.seek(0)
+        filename = f"{project}_{Path(arcname).name}_download_{datetime.now().strftime('%Y%m%d_%H%M%S')}.zip"
+        log(f"DOWNLOAD_FILE_ZIP project={project} path={arcname} by={current_user()} size(bytes)={buf.getbuffer().nbytes}")
+        return send_file(buf, mimetype="application/zip", as_attachment=True, download_name=filename)
 
     # Create zip in memory
     buf = zip_folder_to_memory(target)
@@ -707,17 +861,18 @@ def file_picker(project):
     except ValueError:
         abort(400)
 
-    folder = project_path(project)
-    if not folder.exists():
+    if not BROWSE_ROOT.exists():
         abort(404)
 
-    files = list_project_files(project)
+    files = list_files_under(BROWSE_ROOT)
+
     return render_template(
         "file_picker.html",
         app_name=APP_NAME,
         user=current_user(),
         role=current_role(),
         project=project,
+        browse_root=str(BROWSE_ROOT),
         files=files,
     )
 
@@ -731,17 +886,18 @@ def folder_picker(project):
     except ValueError:
         abort(400)
 
-    folder = project_path(project)
-    if not folder.exists():
+    if not BROWSE_ROOT.exists():
         abort(404)
 
-    folders = list_project_folders(project)
+    folders = list_folders_under(BROWSE_ROOT)
+
     return render_template(
         "folder_picker.html",
         app_name=APP_NAME,
         user=current_user(),
         role=current_role(),
         project=project,
+        browse_root=str(BROWSE_ROOT),
         folders=folders,
     )
 
@@ -854,6 +1010,9 @@ def list_submissions(project):
             abort(400)
 
     root = submission_root(project)
+    status_rec = read_status(project)
+    owner_name = project_owner_name(project, status_rec)
+    project_name = split_project_ref(project)[1]
     subs = []
     for row in list_submission_meta(project):
         sub_id = row["id"]
@@ -876,6 +1035,8 @@ def list_submissions(project):
         user=current_user(),
         role=current_role(),
         project=project,
+        project_name=project_name,
+        owner_name=owner_name,
         folder=str(root),
         subs=subs,
         sub_filter=sub_filter
@@ -1033,6 +1194,8 @@ def reject_reason_popup(project, sub_id):
                 user=current_user(),
                 role=current_role(),
                 project=project,
+                project_name=split_project_ref(project)[1],
+                owner_name=project_owner_name(project, read_status(project)),
                 sub_id=sub_id,
                 error="",
                 done=True,
@@ -1044,6 +1207,8 @@ def reject_reason_popup(project, sub_id):
         user=current_user(),
         role=current_role(),
         project=project,
+        project_name=split_project_ref(project)[1],
+        owner_name=project_owner_name(project, read_status(project)),
         sub_id=sub_id,
         error=error,
         done=False,
