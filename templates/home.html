@@ -148,7 +148,7 @@
     </td>
 
     <td>
-      <form method="get" action="{{ url_for('download_project', project=p) }}" class="download-form" data-row="{{ loop.index }}">
+      <form method="get" action="{{ url_for('download_project', project=p) }}" class="download-form" data-row="{{ loop.index }}" data-project="{{ p }}">
         <button class="btn" type="submit">Download</button>
         <div class="download-selected-wrap">
           <input type="hidden"
@@ -187,9 +187,10 @@
     </td>
 
     <td>
-      <form method="post" action="{{ url_for('submit_project', project=p) }}" enctype="multipart/form-data" class="submit-form" data-row="{{ loop.index }}">
+      <form method="post" action="{{ url_for('submit_project', project=p) }}" enctype="multipart/form-data" class="submit-form" data-row="{{ loop.index }}" data-project="{{ p }}">
         <input id="zipfile-{{ loop.index }}" type="file" name="upload_files" multiple required class="file-input-hidden">
         <input type="hidden" name="submit_note" class="submit-note-input">
+        <input type="hidden" name="upload_target_paths" class="upload-target-paths-input">
         <button class="btn" type="submit">Submit</button>
         <div class="muted zipfile-name download-selected-wrap" id="zipfile-name-{{ loop.index }}">No file chosen</div>
       </form>
@@ -250,6 +251,27 @@
   (function () {
     var currentUpdateToken = "{{ update_token }}";
     var activeTab = "{{ active_tab }}";
+
+    function storageKey(project) {
+      return "pdm-upload-targets:" + project;
+    }
+
+    function saveRecordedTargets(project, paths) {
+      try {
+        localStorage.setItem(storageKey(project), JSON.stringify(paths || []));
+      } catch (e) {}
+    }
+
+    function loadRecordedTargets(project) {
+      try {
+        var raw = localStorage.getItem(storageKey(project));
+        if (!raw) return [];
+        var parsed = JSON.parse(raw);
+        return Array.isArray(parsed) ? parsed : [];
+      } catch (e) {
+        return [];
+      }
+    }
 
     var buttons = document.querySelectorAll(".choose-zip");
     buttons.forEach(function (btn) {
@@ -328,6 +350,7 @@
         } else {
           fileLabel.textContent = filePaths.join("\n");
         }
+        saveRecordedTargets(project, filePaths);
       } else if (data.type === "pdm-folder-select") {
         var folderPath = data.path || "";
         var folderInput = document.querySelector('.download-folder-path[data-project="' + project + '"]');
@@ -335,6 +358,7 @@
         if (!folderInput || !folderLabel) return;
         folderInput.value = folderPath;
         folderLabel.textContent = folderPath || "Browse root";
+        saveRecordedTargets(project, folderPath ? [folderPath] : []);
       }
     });
 
@@ -342,10 +366,12 @@
     downloadForms.forEach(function (form) {
       form.addEventListener("submit", function (e) {
         var row = form.getAttribute("data-row");
+        var project = form.getAttribute("data-project") || "";
         var mode = document.querySelector('.download-mode[data-row="' + row + '"]');
         var filePath = form.querySelector(".download-file-path");
+        var folderPath = form.querySelector(".download-folder-path");
         var projectAction = form.getAttribute("action") || "";
-        if (!mode || !filePath) return;
+        if (!mode || !filePath || !folderPath) return;
         if (mode.value === "file") {
           var paths = [];
           if (filePath.value) {
@@ -360,12 +386,16 @@
             alert("Please choose file(s) first.");
             return;
           }
+          saveRecordedTargets(project, paths);
 
           e.preventDefault();
           var params = new URLSearchParams();
           paths.forEach(function (p) { params.append("path", p); });
           var url = projectAction + "?" + params.toString();
           window.location.href = url;
+        } else {
+          var f = (folderPath.value || "").trim();
+          saveRecordedTargets(project, f ? [f] : []);
         }
       });
     });
@@ -374,10 +404,32 @@
     submitForms.forEach(function (form) {
       form.addEventListener("submit", function (e) {
         var row = form.getAttribute("data-row");
+        var project = form.getAttribute("data-project") || "";
         var noteEditor = document.querySelector('.note-editor[data-row="' + row + '"]');
         var hiddenNote = form.querySelector(".submit-note-input");
+        var hiddenTargets = form.querySelector(".upload-target-paths-input");
+        var mode = document.querySelector('.download-mode[data-row="' + row + '"]');
+        var filePath = document.querySelector('.download-file-path[data-row="' + row + '"]');
+        var folderPath = document.querySelector('.download-folder-path[data-row="' + row + '"]');
         var note = noteEditor ? noteEditor.innerText.trim() : "";
         if (hiddenNote) hiddenNote.value = note;
+        if (hiddenTargets) {
+          var submitTargets = loadRecordedTargets(project);
+          if (mode && mode.value === "file" && filePath && filePath.value) {
+            try {
+              var currentFileTargets = JSON.parse(filePath.value);
+              if (Array.isArray(currentFileTargets) && currentFileTargets.length) {
+                submitTargets = currentFileTargets;
+                saveRecordedTargets(project, submitTargets);
+              }
+            } catch (err) {}
+          } else if (mode && mode.value === "folder" && folderPath) {
+            var currentFolder = (folderPath.value || "").trim();
+            submitTargets = currentFolder ? [currentFolder] : [];
+            saveRecordedTargets(project, submitTargets);
+          }
+          hiddenTargets.value = JSON.stringify(submitTargets || []);
+        }
         if (!note) {
           e.preventDefault();
           alert("Please enter a brief note in the Notes column before submitting.");

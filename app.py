@@ -1,6 +1,7 @@
 import io
 import json
 import os
+import re
 import shutil
 import threading
 import zipfile
@@ -360,6 +361,118 @@ def copy_tree_overwrite(src: Path, dst: Path) -> None:
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(item, target)
 
+def files_equal(path_a: Path, path_b: Path) -> bool:
+    if not path_a.exists() or not path_b.exists():
+        return False
+    if path_a.stat().st_size != path_b.stat().st_size:
+        return False
+    with path_a.open("rb") as fa, path_b.open("rb") as fb:
+        while True:
+            chunk_a = fa.read(1024 * 1024)
+            chunk_b = fb.read(1024 * 1024)
+            if chunk_a != chunk_b:
+                return False
+            if not chunk_a:
+                return True
+
+def versioned_target_path(path: Path, major: int = 1, minor: int = 0, patch: int = 0) -> Path:
+    if path.suffix:
+        stem = path.name[: -len(path.suffix)]
+        suffix = path.suffix
+    else:
+        stem = path.name
+        suffix = ""
+
+    m = re.match(r"^(?P<base>.+)-(?P<maj>\d+)\.(?P<min>\d+)\.(?P<pat>\d+)$", stem)
+    if m:
+        base_stem = m.group("base")
+        start_major = int(m.group("maj"))
+        start_minor = int(m.group("min"))
+        start_patch = int(m.group("pat")) + 1
+    else:
+        base_stem = stem
+        start_major = major
+        start_minor = minor
+        start_patch = patch
+
+    version_re = re.compile(rf"^{re.escape(base_stem)}-(\d+)\.(\d+)\.(\d+)$")
+    max_seen = None
+    for entry in path.parent.iterdir():
+        if not entry.is_file():
+            continue
+        if suffix and entry.suffix != suffix:
+            continue
+        entry_stem = entry.name[: -len(entry.suffix)] if entry.suffix else entry.name
+        vm = version_re.match(entry_stem)
+        if not vm:
+            continue
+        v = (int(vm.group(1)), int(vm.group(2)), int(vm.group(3)))
+        if max_seen is None or v > max_seen:
+            max_seen = v
+
+    if max_seen is not None:
+        major_v, minor_v, patch_v = max_seen
+        start_major, start_minor, start_patch = major_v, minor_v, patch_v + 1
+
+    while True:
+        candidate = path.parent / f"{base_stem}-{start_major}.{start_minor}.{start_patch}{suffix}"
+        if not candidate.exists():
+            return candidate
+        start_patch += 1
+
+def copy_tree_with_version_for_changed(src: Path, dst: Path, changed_dir: Optional[Path] = None) -> Dict[str, Any]:
+    """
+    Copy submission files into the original project folder:
+    - new files -> copied as original name
+    - existing files -> current file is versioned (e.g. -1.0.0),
+      then new file is written to the original file path/name
+    - this keeps a version trail even when re-upload content is identical
+    """
+    dst.mkdir(parents=True, exist_ok=True)
+    if changed_dir:
+        changed_dir.mkdir(parents=True, exist_ok=True)
+    counts: Dict[str, Any] = {"added": 0, "versioned": 0, "unchanged": 0, "operations": []}
+    for item in src.rglob("*"):
+        rel = item.relative_to(src)
+        target = dst / rel
+        if item.is_dir():
+            target.mkdir(parents=True, exist_ok=True)
+            continue
+
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if target.exists() and target.is_file():
+            same_content = files_equal(item, target)
+            versioned_target = versioned_target_path(target)
+            shutil.copy2(target, versioned_target)
+            shutil.copy2(item, target)
+            if changed_dir:
+                changed_target = changed_dir / rel
+                changed_target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(item, changed_target)
+            counts["versioned"] += 1
+            counts["operations"].append({
+                "type": "versioned_same" if same_content else "versioned",
+                "target": str(target),
+                "backup": str(versioned_target),
+            })
+        else:
+            shutil.copy2(item, target)
+            if changed_dir:
+                changed_target = changed_dir / rel
+                changed_target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(item, changed_target)
+            counts["added"] += 1
+            counts["operations"].append({
+                "type": "added",
+                "target": str(target),
+            })
+    if changed_dir and counts["added"] == 0 and counts["versioned"] == 0:
+        try:
+            shutil.rmtree(changed_dir)
+        except Exception:
+            pass
+    return counts
+
 def tail_log(path: Path, max_chars=5000) -> str:
     if not path.exists():
         return ""
@@ -407,6 +520,41 @@ def unique_name(name: str, seen: set) -> str:
             return candidate
         i += 1
 
+def unique_rel_name(rel_path: str, seen: set) -> str:
+    rel_path = rel_path.replace("\\", "/").strip("/")
+    p = Path(rel_path)
+    parent = "" if str(p.parent) == "." else p.parent.as_posix()
+    base = p.name or "file"
+    stem = Path(base).stem
+    suffix = Path(base).suffix
+
+    candidate = rel_path or base
+    if candidate not in seen:
+        seen.add(candidate)
+        return candidate
+
+    i = 1
+    while True:
+        next_base = f"{stem}_{i}{suffix}"
+        next_rel = f"{parent}/{next_base}" if parent else next_base
+        if next_rel not in seen:
+            seen.add(next_rel)
+            return next_rel
+        i += 1
+
+def sanitize_relative_path(raw_path: str) -> str:
+    rel = (raw_path or "").replace("\\", "/").strip()
+    if not rel:
+        return ""
+    rel = rel.lstrip("/")
+    p = Path(rel)
+    if p.is_absolute():
+        raise ValueError("Invalid path")
+    for part in p.parts:
+        if part in ("", ".", ".."):
+            raise ValueError("Invalid path")
+    return p.as_posix()
+
 def collect_submission_addresses(zip_path: Path) -> Dict[str, Any]:
     files = []
     folders = set()
@@ -440,6 +588,37 @@ def resolve_download_target(rel_path: str) -> Path:
     if not target.exists():
         raise FileNotFoundError("Path not found")
     return target
+
+def remember_download_paths(project: str, paths: list[str]) -> None:
+    rec = session.get("last_download_paths")
+    if not isinstance(rec, dict):
+        rec = {}
+    rec[project] = {
+        "paths": paths,
+        "at": datetime.now().isoformat(timespec="seconds"),
+    }
+    session["last_download_paths"] = rec
+    session.modified = True
+
+def recall_download_paths(project: str) -> list[str]:
+    rec = session.get("last_download_paths")
+    if not isinstance(rec, dict):
+        return []
+    entry = rec.get(project)
+    if not isinstance(entry, dict):
+        return []
+    paths = entry.get("paths")
+    if not isinstance(paths, list):
+        return []
+    cleaned = []
+    for p in paths:
+        if not isinstance(p, str):
+            continue
+        try:
+            cleaned.append(sanitize_relative_path(p))
+        except ValueError:
+            continue
+    return cleaned
 
 def allowed_fs_roots(role: str) -> Dict[str, Path]:
     if role == "admin":
@@ -802,6 +981,7 @@ def download_project(project):
     if len(rel_paths) > 1:
         files = []
         seen = set()
+        resolved_paths = []
         for rel_path in rel_paths:
             if rel_path in seen:
                 continue
@@ -815,6 +995,7 @@ def download_project(project):
             if not target.is_file():
                 abort(400)
             files.append((rel_path, target))
+            resolved_paths.append(str(target))
 
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
@@ -823,7 +1004,12 @@ def download_project(project):
         buf.seek(0)
 
         filename = f"{project}_files_download_{datetime.now().strftime('%Y%m%d_%H%M%S')}.zip"
-        log(f"DOWNLOAD_MULTI_FILE_ZIP project={project} count={len(files)} by={current_user()} size(bytes)={buf.getbuffer().nbytes}")
+        remember_download_paths(project, rel_paths)
+        log(
+            f"DOWNLOAD_MULTI_FILE_ZIP project={project} by={current_user()} "
+            f"root={BROWSE_ROOT} requested={json.dumps(rel_paths)} resolved={json.dumps(resolved_paths)} "
+            f"count={len(files)} size(bytes)={buf.getbuffer().nbytes}"
+        )
         return send_file(buf, mimetype="application/zip", as_attachment=True, download_name=filename)
 
     rel_path = (request.args.get("path") or request.args.get("folder") or "").strip()
@@ -841,14 +1027,24 @@ def download_project(project):
             z.write(target, arcname=arcname)
         buf.seek(0)
         filename = f"{project}_{Path(arcname).name}_download_{datetime.now().strftime('%Y%m%d_%H%M%S')}.zip"
-        log(f"DOWNLOAD_FILE_ZIP project={project} path={arcname} by={current_user()} size(bytes)={buf.getbuffer().nbytes}")
+        remember_download_paths(project, [rel_path or arcname])
+        log(
+            f"DOWNLOAD_FILE_ZIP project={project} by={current_user()} "
+            f"root={BROWSE_ROOT} requested={rel_path} resolved={target} arcname={arcname} "
+            f"size(bytes)={buf.getbuffer().nbytes}"
+        )
         return send_file(buf, mimetype="application/zip", as_attachment=True, download_name=filename)
 
     # Create zip in memory
     buf = zip_folder_to_memory(target)
     suffix = "_root" if rel_path == "" else "_" + Path(rel_path).name
     filename = f"{project}{suffix}_download_{datetime.now().strftime('%Y%m%d_%H%M%S')}.zip"
-    log(f"DOWNLOAD_ZIP project={project} folder={rel_path or '/'} by={current_user()} size(bytes)={buf.getbuffer().nbytes}")
+    remember_download_paths(project, [rel_path])
+    log(
+        f"DOWNLOAD_ZIP project={project} by={current_user()} "
+        f"root={BROWSE_ROOT} requested={rel_path or '/'} resolved={target} "
+        f"size(bytes)={buf.getbuffer().nbytes}"
+    )
     return send_file(buf, mimetype="application/zip", as_attachment=True, download_name=filename)
 
 @app.get("/file_picker/<project>")
@@ -935,6 +1131,30 @@ def submit_project(project):
         flash("No file uploaded")
         return redirect(url_for("home"))
 
+    upload_target_paths: list[str] = []
+    raw_targets = (request.form.get("upload_target_paths") or "").strip()
+    if raw_targets:
+        try:
+            parsed_targets = json.loads(raw_targets)
+            if isinstance(parsed_targets, list):
+                for raw in parsed_targets:
+                    if not isinstance(raw, str):
+                        continue
+                    try:
+                        cleaned = sanitize_relative_path(raw)
+                    except ValueError:
+                        continue
+                    upload_target_paths.append(cleaned)
+        except Exception:
+            upload_target_paths = []
+    if not upload_target_paths:
+        upload_target_paths = recall_download_paths(project)
+        if upload_target_paths:
+            log(
+                f"SUBMIT_PATHS_FALLBACK project={project} id=pending "
+                f"fromSession={json.dumps(upload_target_paths)}"
+            )
+
     submit_note = (request.form.get("submit_note") or "").strip()
     if not submit_note:
         submit_note = (read_status(project).get("note") or "").strip()
@@ -952,15 +1172,51 @@ def submit_project(project):
     dest_dir.mkdir(parents=True, exist_ok=True)
 
     zip_path = dest_dir / "upload.zip"
+    used_mapped_targets = False
     if len(cleaned_files) == 1 and Path(cleaned_files[0][1]).suffix.lower() in ALLOWED_UPLOAD_EXT:
         cleaned_files[0][0].save(zip_path)
+        log(f"SUBMIT_PATHS project={project} id={submit_id} mode=zip_passthrough")
     else:
+        archive_names: list[str] = []
+        if upload_target_paths:
+            if len(upload_target_paths) == len(cleaned_files):
+                used_mapped_targets = True
+                for idx, (_, cleaned_name, _) in enumerate(cleaned_files):
+                    t = upload_target_paths[idx]
+                    if t and Path(t).suffix:
+                        archive_names.append(t)
+                    elif t:
+                        archive_names.append(f"{t}/{cleaned_name}")
+                    else:
+                        archive_names.append(cleaned_name)
+            elif len(upload_target_paths) == 1:
+                used_mapped_targets = True
+                t = upload_target_paths[0]
+                if t and Path(t).suffix and len(cleaned_files) == 1:
+                    archive_names.append(t)
+                else:
+                    folder = "" if (not t or Path(t).suffix) else t
+                    base_parent = Path(t).parent.as_posix() if (t and Path(t).suffix) else folder
+                    for _, cleaned_name, _ in cleaned_files:
+                        archive_names.append(f"{base_parent}/{cleaned_name}" if base_parent else cleaned_name)
+
+        if not archive_names or len(archive_names) != len(cleaned_files):
+            archive_names = [cleaned_name for _, cleaned_name, _ in cleaned_files]
+
         with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as z:
             seen = set()
-            for uploaded, cleaned_name, _ in cleaned_files:
-                stored_name = unique_name(cleaned_name, seen)
+            stored_paths = []
+            for idx, (uploaded, cleaned_name, _) in enumerate(cleaned_files):
+                target_name = archive_names[idx] if idx < len(archive_names) else cleaned_name
+                stored_name = unique_rel_name(target_name, seen)
+                stored_paths.append(stored_name)
                 uploaded.stream.seek(0)
                 z.writestr(stored_name, uploaded.stream.read())
+        log(
+            f"SUBMIT_PATHS project={project} id={submit_id} "
+            f"mappedToBrowseRoot={used_mapped_targets} browseRoot={BROWSE_ROOT} "
+            f"mapped={json.dumps(stored_paths)}"
+        )
 
     meta = {
         "project": project,
@@ -970,6 +1226,9 @@ def submit_project(project):
         "filename": cleaned_files[0][1] if len(cleaned_files) == 1 else "multiple_files.zip",
         "files": [name for _, name, _ in cleaned_files],
         "sizeBytes": total_size,
+        "uploadTargetPaths": upload_target_paths,
+        "uploadMappedToBrowseRoot": used_mapped_targets,
+        "uploadMappedRoot": str(BROWSE_ROOT) if used_mapped_targets else "",
     }
     addresses = collect_submission_addresses(zip_path)
     meta["submittedFileAddresses"] = addresses["files"]
@@ -1261,13 +1520,38 @@ def approve_project(project):
         flash(f"ZIP extract failed: {e}")
         return redirect(url_for("home"))
 
-    # Publish to Projects (overwrite) + snapshot to Released
-    dst_projects = project_path(project)
+    # Publish changed files back to original source root when mapped from download paths.
+    sub_meta = {}
+    try:
+        sub_meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    except Exception:
+        sub_meta = {}
+    use_browse_root = bool(sub_meta.get("uploadMappedToBrowseRoot"))
+    mapped_root = str(sub_meta.get("uploadMappedRoot") or "").strip()
+    if mapped_root and Path(mapped_root).resolve() == BROWSE_ROOT.resolve():
+        use_browse_root = True
+    if use_browse_root:
+        dst_projects = BROWSE_ROOT
+        dst_projects.mkdir(parents=True, exist_ok=True)
+    else:
+        dst_projects = project_path(project)
     dst_release = RELEASED_DIR / f"{project}_{tag}"
 
     try:
-        # 1) overwrite Projects with new content
-        copy_tree_overwrite(tmp_dir, dst_projects)
+        # 1) copy new files normally; changed files become versioned files in same folder
+        changed_folder = dst_projects / "_ChangedFiles" / f"{sub_id}_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
+        publish_counts = copy_tree_with_version_for_changed(tmp_dir, dst_projects, changed_folder)
+        for op in publish_counts.get("operations", []):
+            if op.get("type") == "versioned":
+                log(
+                    "APPROVE_FILE_DEST "
+                    f"project={project} sub={sub_id} target={op.get('target')} backup={op.get('backup')}"
+                )
+            else:
+                log(
+                    "APPROVE_FILE_DEST "
+                    f"project={project} sub={sub_id} type={op.get('type')} target={op.get('target')}"
+                )
 
         # 2) snapshot to Released
         if dst_release.exists():
@@ -1293,7 +1577,11 @@ def approve_project(project):
         write_status_preserve_note(project, approved)
         update_submission_review(project, sub_id, "Approved", "")
 
-        log(f"APPROVE project={project} tag={tag} by={current_user()} fromSub={sub_id}")
+        log(
+            f"APPROVE project={project} tag={tag} by={current_user()} fromSub={sub_id} "
+            f"added={publish_counts['added']} versioned={publish_counts['versioned']} "
+            f"unchanged={publish_counts['unchanged']} publishRoot={dst_projects} changedFolder={changed_folder}"
+        )
         flash(f"Approved & published {project} as {tag}.")
         return redirect(url_for("home", tab="history"))
 
