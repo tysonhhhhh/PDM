@@ -29,6 +29,7 @@
     {% else %}
     <th>Finished by</th>
     <th>Finished at</th>
+    <th>Submissions</th>
     {% endif %}
   </tr>
   {% for p in project_rows %}
@@ -49,6 +50,7 @@
     {% else %}
     <td>{{ p.finished_by or "-" }}</td>
     <td>{{ p.finished_at or "-" }}</td>
+    <td><a href="{{ url_for('list_submissions', project=p.project_ref) }}">View submissions</a></td>
     {% endif %}
   </tr>
   {% endfor %}

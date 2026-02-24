@@ -125,6 +125,12 @@ def require_approver():
     if current_role() != "approver":
         abort(403)
 
+def require_submission_viewer():
+    if not current_user():
+        return redirect(url_for("login"))
+    if current_role() not in ("approver", "admin"):
+        abort(403)
+
 def require_creator():
     if not current_user():
         return redirect(url_for("login"))
@@ -674,6 +680,7 @@ def render_admin_page(view: str):
         owner, project_name = split_project_ref(p)
         owner_name = owner or st.get("submittedBy", "")
         row = {
+            "project_ref": p,
             "project": project_name,
             "owner": owner_name,
             "state": state,
@@ -1108,7 +1115,7 @@ def submit_project(project):
 
 @app.get("/submissions/<project>")
 def list_submissions(project):
-    resp = require_approver()
+    resp = require_submission_viewer()
     if resp:
         return resp
     try:
@@ -1234,7 +1241,7 @@ def fs_download():
 
 @app.get("/download_submission/<project>/<sub_id>")
 def download_submission(project, sub_id):
-    resp = require_approver()
+    resp = require_submission_viewer()
     if resp:
         return resp
     try:
