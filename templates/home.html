@@ -167,7 +167,8 @@
                  data-project="{{ p }}"
                  disabled>
           <div class="muted download-file-name hidden" data-row="{{ loop.index }}" data-project="{{ p }}">
-            No files selected
+            <div class="selected-items download-file-list"></div>
+            <div class="selected-empty">No files selected</div>
           </div>
         </div>
       </form>
@@ -192,7 +193,10 @@
         <input type="hidden" name="submit_note" class="submit-note-input">
         <input type="hidden" name="upload_target_paths" class="upload-target-paths-input">
         <button class="btn" type="submit">Submit</button>
-        <div class="muted zipfile-name download-selected-wrap" id="zipfile-name-{{ loop.index }}">No file chosen</div>
+        <div class="muted zipfile-name download-selected-wrap" id="zipfile-name-{{ loop.index }}">
+          <div class="selected-items upload-file-list"></div>
+          <div class="selected-empty">No file chosen</div>
+        </div>
       </form>
     </td>
     {% endif %}
@@ -273,25 +277,105 @@
       }
     }
 
+    function renderDownloadFiles(fileLabel, fileInput, project) {
+      var list = fileLabel.querySelector(".download-file-list");
+      var empty = fileLabel.querySelector(".selected-empty");
+      if (!list || !empty) return;
+      list.innerHTML = "";
+      var paths = [];
+      if (fileInput.value) {
+        try {
+          paths = JSON.parse(fileInput.value);
+        } catch (err) {
+          paths = [];
+        }
+      }
+      if (!Array.isArray(paths) || paths.length === 0) {
+        empty.textContent = "No files selected";
+        empty.classList.remove("hidden");
+        return;
+      }
+      empty.classList.add("hidden");
+      paths.forEach(function (path, removeIndex) {
+        var item = document.createElement("div");
+        item.className = "selected-item";
+        var text = document.createElement("span");
+        text.className = "selected-item-text";
+        text.textContent = path;
+        text.title = path;
+        var removeBtn = document.createElement("button");
+        removeBtn.type = "button";
+        removeBtn.className = "selected-item-remove";
+        removeBtn.textContent = "x";
+        removeBtn.setAttribute("aria-label", "Remove " + path);
+        removeBtn.addEventListener("click", function () {
+          var next = paths.filter(function (_, i) { return i !== removeIndex; });
+          fileInput.value = JSON.stringify(next);
+          saveRecordedTargets(project, next);
+          renderDownloadFiles(fileLabel, fileInput, project);
+        });
+        item.appendChild(text);
+        item.appendChild(removeBtn);
+        list.appendChild(item);
+      });
+    }
+
     var buttons = document.querySelectorAll(".choose-zip");
     buttons.forEach(function (btn) {
       var targetId = btn.getAttribute("data-target");
       var input = document.getElementById(targetId);
       var nameLabel = document.getElementById("zipfile-name-" + targetId.split("-")[1]);
       if (!input) return;
+
+      function renderUploadFiles() {
+        if (!nameLabel) return;
+        var list = nameLabel.querySelector(".upload-file-list");
+        var empty = nameLabel.querySelector(".selected-empty");
+        if (!list || !empty) return;
+        list.innerHTML = "";
+        if (!input.files || !input.files.length) {
+          empty.textContent = "No file chosen";
+          empty.classList.remove("hidden");
+          return;
+        }
+        empty.classList.add("hidden");
+        for (var i = 0; i < input.files.length; i++) {
+          (function (removeIndex) {
+            var file = input.files[removeIndex];
+            var item = document.createElement("div");
+            item.className = "selected-item";
+            var text = document.createElement("span");
+            text.className = "selected-item-text";
+            text.textContent = file.name;
+            text.title = file.name;
+            var removeBtn = document.createElement("button");
+            removeBtn.type = "button";
+            removeBtn.className = "selected-item-remove";
+            removeBtn.textContent = "x";
+            removeBtn.setAttribute("aria-label", "Remove " + file.name);
+            removeBtn.addEventListener("click", function () {
+              if (typeof DataTransfer === "undefined") return;
+              var dt = new DataTransfer();
+              for (var j = 0; j < input.files.length; j++) {
+                if (j !== removeIndex) dt.items.add(input.files[j]);
+              }
+              input.files = dt.files;
+              renderUploadFiles();
+            });
+            item.appendChild(text);
+            item.appendChild(removeBtn);
+            list.appendChild(item);
+          })(i);
+        }
+      }
+
       btn.addEventListener("click", function () {
         input.click();
       });
       input.addEventListener("change", function () {
-        if (!nameLabel) return;
-        if (!input.files || !input.files.length) {
-          nameLabel.textContent = "No file chosen";
-          return;
-        }
-        var names = [];
-        for (var i = 0; i < input.files.length; i++) names.push(input.files[i].name);
-        nameLabel.textContent = names.join("\n");
+        renderUploadFiles();
       });
+      renderUploadFiles();
     });
 
     var modeSelectors = document.querySelectorAll(".download-mode");
@@ -345,11 +429,7 @@
         var fileLabel = document.querySelector('.download-file-name[data-project="' + project + '"]');
         if (!fileInput || !fileLabel) return;
         fileInput.value = JSON.stringify(filePaths);
-        if (filePaths.length === 0) {
-          fileLabel.textContent = "No files selected";
-        } else {
-          fileLabel.textContent = filePaths.join("\n");
-        }
+        renderDownloadFiles(fileLabel, fileInput, project);
         saveRecordedTargets(project, filePaths);
       } else if (data.type === "pdm-folder-select") {
         var folderPath = data.path || "";
@@ -360,6 +440,13 @@
         folderLabel.textContent = folderPath || "Browse root";
         saveRecordedTargets(project, folderPath ? [folderPath] : []);
       }
+    });
+
+    document.querySelectorAll(".download-file-path").forEach(function (fileInput) {
+      var project = fileInput.getAttribute("data-project") || "";
+      var fileLabel = document.querySelector('.download-file-name[data-project="' + project + '"]');
+      if (!fileLabel) return;
+      renderDownloadFiles(fileLabel, fileInput, project);
     });
 
     var downloadForms = document.querySelectorAll(".download-form");

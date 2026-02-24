@@ -6,27 +6,50 @@
 <div class="tab-bar">
   <a class="tab-link {% if admin_view == 'users' %}tab-link-active{% endif %}" href="{{ url_for('admin_users', view='users') }}">Users</a>
   <a class="tab-link {% if admin_view == 'projects' %}tab-link-active{% endif %}" href="{{ url_for('admin_users', view='projects') }}">Ongoing projects</a>
+  <a class="tab-link {% if admin_view == 'finished' %}tab-link-active{% endif %}" href="{{ url_for('admin_users', view='finished') }}">Finished projects</a>
 </div>
 
-{% if admin_view == "projects" %}
-<h4>Ongoing projects ({{ ongoing_projects|length }})</h4>
-{% if not ongoing_projects %}
+{% if admin_view in ("projects", "finished") %}
+{% set project_rows = ongoing_projects if admin_view == "projects" else finished_projects %}
+{% set project_label = "Ongoing projects" if admin_view == "projects" else "Finished projects" %}
+{% set empty_label = "No ongoing projects." if admin_view == "projects" else "No finished projects." %}
+<h4>{{ project_label }} ({{ project_rows|length }})</h4>
+{% if not project_rows %}
 <p class="muted">[]</p>
-<p class="muted">No ongoing projects.</p>
+<p class="muted">{{ empty_label }}</p>
 {% else %}
 <table>
   <tr>
     <th>Project</th>
+    <th>Owner</th>
     <th>Status</th>
+    {% if admin_view == "projects" %}
     <th>Last submit by</th>
     <th>Last submit at</th>
+    {% else %}
+    <th>Finished by</th>
+    <th>Finished at</th>
+    {% endif %}
   </tr>
-  {% for p in ongoing_projects %}
+  {% for p in project_rows %}
   <tr>
-    <td><b>{{ p.project }}</b></td>
+    {% set proj_name = p.project %}
+    {% set owner_name = p.owner or p.by or "" %}
+    {% if (not owner_name) and ("::" in proj_name) %}
+      {% set parts = proj_name.split("::", 1) %}
+      {% set owner_name = parts[0] %}
+      {% set proj_name = parts[1] %}
+    {% endif %}
+    <td><b>{{ proj_name }}</b></td>
+    <td>{{ owner_name or "-" }}</td>
     <td>{{ p.state }}</td>
+    {% if admin_view == "projects" %}
     <td>{{ p.by or "-" }}</td>
     <td>{{ p.at or "-" }}</td>
+    {% else %}
+    <td>{{ p.finished_by or "-" }}</td>
+    <td>{{ p.finished_at or "-" }}</td>
+    {% endif %}
   </tr>
   {% endfor %}
 </table>
